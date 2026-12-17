@@ -1,6 +1,16 @@
 import { useEffect, useState } from "react";
+import "./App.css";
 
 const API_BASE = "http://127.0.0.1:8000/api/complaints";
+
+function getSeverityClass(severity) {
+  const level = (severity || "").toLowerCase();
+  if (level === "low") return "badge badge-low";
+  if (level === "medium") return "badge badge-medium";
+  if (level === "high") return "badge badge-high";
+  if (level === "critical") return "badge badge-critical";
+  return "badge badge-medium";
+}
 
 export default function App() {
   const [view, setView] = useState("citizen");
@@ -8,6 +18,7 @@ export default function App() {
   const [latitude, setLatitude] = useState(19.076);
   const [longitude, setLongitude] = useState(72.8777);
   const [complaints, setComplaints] = useState([]);
+  const [deptFilter, setDeptFilter] = useState("All");
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -57,72 +68,149 @@ export default function App() {
     }
   }
 
-  return (
-    <div style={{ maxWidth: 800, margin: "0 auto", padding: 24, fontFamily: "system-ui, sans-serif" }}>
-      <h1>Smart Civic Grievance Portal</h1>
+  const departments = ["All", ...new Set(complaints.map((c) => c.department).filter(Boolean))];
+  const filteredComplaints =
+    deptFilter === "All"
+      ? complaints
+      : complaints.filter((c) => c.department === deptFilter);
 
-      <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
-        <button onClick={() => setView("citizen")} disabled={view === "citizen"}>
+  return (
+    <div className="portal-container">
+      <header className="portal-header">
+        <h1>Smart Civic Grievance Portal</h1>
+        <p className="portal-subtitle">
+          Report local issues and let AI route them to the right department.
+        </p>
+      </header>
+
+      <nav className="tab-bar">
+        <button
+          className={`tab-btn ${view === "citizen" ? "active" : ""}`}
+          onClick={() => setView("citizen")}
+        >
           Citizen Portal
         </button>
-        <button onClick={() => setView("admin")} disabled={view === "admin"}>
+        <button
+          className={`tab-btn ${view === "admin" ? "active" : ""}`}
+          onClick={() => setView("admin")}
+        >
           Admin Dashboard ({complaints.length})
         </button>
-      </div>
+      </nav>
 
       {view === "citizen" ? (
-        <div>
-          <form onSubmit={handleSubmit} style={{ display: "grid", gap: 12 }}>
-            <textarea
-              rows={4}
-              placeholder="Describe the civic issue (e.g., broken streetlight near bus stop for 3 days)..."
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              required
-            />
-            <div style={{ display: "flex", gap: 12 }}>
-              <input
-                type="number"
-                step="any"
-                value={latitude}
-                onChange={(e) => setLatitude(e.target.value)}
-                placeholder="Latitude"
-              />
-              <input
-                type="number"
-                step="any"
-                value={longitude}
-                onChange={(e) => setLongitude(e.target.value)}
-                placeholder="Longitude"
+        <div className="card">
+          <form onSubmit={handleSubmit} className="form-grid">
+            <div className="form-group">
+              <label htmlFor="description">Issue Description</label>
+              <textarea
+                id="description"
+                rows={4}
+                placeholder="Describe the civic issue (e.g., broken streetlight near bus stop for 3 days)..."
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                required
               />
             </div>
-            <button type="submit" disabled={loading}>
+
+            <div className="coords-row">
+              <div className="form-group">
+                <label htmlFor="latitude">Latitude</label>
+                <input
+                  id="latitude"
+                  type="number"
+                  step="any"
+                  value={latitude}
+                  onChange={(e) => setLatitude(e.target.value)}
+                  placeholder="Latitude"
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="longitude">Longitude</label>
+                <input
+                  id="longitude"
+                  type="number"
+                  step="any"
+                  value={longitude}
+                  onChange={(e) => setLongitude(e.target.value)}
+                  placeholder="Longitude"
+                />
+              </div>
+            </div>
+
+            <button type="submit" className="btn-primary" disabled={loading}>
               {loading ? "Analyzing with AI..." : "Submit Complaint"}
             </button>
           </form>
 
-          {error && <p style={{ color: "crimson" }}>{error}</p>}
+          {error && <div className="alert alert-error">{error}</div>}
 
           {result && (
-            <div style={{ marginTop: 16, padding: 12, border: "1px solid #ccc", borderRadius: 8 }}>
-              <strong>Tracking ID:</strong> {result.tracking_id} <br />
-              <strong>Department:</strong> {result.department} | <strong>Severity:</strong> {result.severity} <br />
-              <strong>Summary:</strong> {result.formal_summary}
+            <div className="alert alert-success">
+              <div className="result-header">
+                <div>
+                  <strong>Tracking ID: {result.tracking_id}</strong>
+                  <span className="dept-tag">{result.department}</span>
+                </div>
+                <span className={getSeverityClass(result.severity)}>
+                  {result.severity}
+                </span>
+              </div>
+              <p className="result-summary">
+                <strong>Summary:</strong> {result.formal_summary}
+              </p>
             </div>
           )}
         </div>
       ) : (
-        <div style={{ display: "grid", gap: 12 }}>
-          <button onClick={fetchComplaints}>Refresh List</button>
-          {complaints.map((c) => (
-            <div key={c.id} style={{ padding: 12, border: "1px solid #ccc", borderRadius: 8 }}>
-              <strong>{c.tracking_id}</strong> — {c.department} ({c.severity})
-              <p style={{ margin: "6px 0" }}>{c.formal_summary}</p>
-              <small>
-                Status: {c.status} | Coords: {c.latitude}, {c.longitude}
-              </small>
+        <div>
+          <div className="admin-toolbar">
+            <div className="filter-pills">
+              {departments.map((dept) => (
+                <button
+                  key={dept}
+                  className={`filter-pill ${deptFilter === dept ? "active" : ""}`}
+                  onClick={() => setDeptFilter(dept)}
+                >
+                  {dept}
+                </button>
+              ))}
             </div>
-          ))}
+            <button className="btn-secondary" onClick={fetchComplaints}>
+              Refresh List
+            </button>
+          </div>
+
+          {filteredComplaints.length === 0 ? (
+            <div className="empty-state">
+              No complaints found for <strong>{deptFilter}</strong>.
+            </div>
+          ) : (
+            <div className="complaints-list">
+              {filteredComplaints.map((c) => (
+                <div key={c.id} className="complaint-card">
+                  <div className="complaint-top">
+                    <div>
+                      <span className="tracking-id">{c.tracking_id}</span>
+                      <span className="dept-tag">{c.department}</span>
+                    </div>
+                    <span className={getSeverityClass(c.severity)}>
+                      {c.severity}
+                    </span>
+                  </div>
+                  <p className="complaint-summary">{c.formal_summary}</p>
+                  <div className="complaint-meta">
+                    <span>
+                      <strong>Status:</strong> {c.status}
+                    </span>
+                    <span>
+                      <strong>Coords:</strong> {c.latitude}, {c.longitude}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

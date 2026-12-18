@@ -777,3 +777,133 @@ input[type="file"].sr-only-file {
 .danger-link {
   color: #b91c1c;
 }
+.label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.draft-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool-btn {
+  padding: 5px 10px;
+  font-size: 0.8rem;
+}
+
+.mic-active {
+  background: #fee2e2;
+  color: #991b1b;
+  border-color: #fca5a5;
+}
+
+.tool-note {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: #1d4ed8;
+}
+
+.advisor-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  font-size: 0.82rem;
+  color: #0c4a6e;
+}
+
+.advisor-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.triage-strip {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: #334155;
+}
+/* Fix alignment inside Location & Evidence cards */
+.location-box,
+.evidence-box {
+  text-align: left;
+}
+
+.location-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.location-header > div:first-child {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+}
+
+.location-title {
+  display: block;
+  font-weight: 700;
+  text-align: left;
+  margin: 0;
+}
+
+.location-note {
+  margin: 2px 0 0;
+  text-align: left;
+}
+
+.location-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* Keep form labels left-aligned and clean */
+.form-group {
+  text-align: left;
+}
+
+.form-group label {
+  display: block;
+  text-align: left;
+  margin-bottom: 6px;
+}
+
+/* Make the manual address input a normal single-line height */
+#manual-location {
+  width: 100%;
+  box-sizing: border-box;
+  height: auto;
+  min-height: 40px;
+  padding: 10px 12px;
+  line-height: 1.4;
+}
+
+/* Keep Latitude / Longitude evenly lined up */
+.coords-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.coords-row input {
+  width: 100%;
+  box-sizing: border-box;
+}

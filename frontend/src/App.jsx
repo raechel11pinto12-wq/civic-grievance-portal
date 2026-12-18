@@ -1,13 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
 const API_BASE = "http://127.0.0.1:8000/api/complaints";
 const CITIZENS_API = "http://127.0.0.1:8000/api/citizens";
 const STATUS_OPTIONS = ["Submitted", "In Progress", "Resolved", "Reopened"];
+const DEPARTMENT_OPTIONS = [
+  "Auto (AI Decide)",
+  "Electricity",
+  "Water Supply",
+  "Roads & Bridges",
+  "Sanitation & Waste",
+  "Public Safety & Streetlights",
+  "Municipal General",
+];
 const ADMIN_PASSCODE = "GOV-ADMIN";
+const DELAY_COOLDOWN_DAYS = 7;
 
 const STORAGE_ACTIVE_CITIZEN = "loksetu_active_citizen";
 const STORAGE_CITIZENS_DB = "loksetu_citizens_db";
+const STORAGE_EVIDENCE_MAP = "loksetu_evidence_map";
+const STORAGE_CREATED_AT_MAP = "loksetu_created_at_map";
 
 function getSeverityClass(severity) {
   const level = (severity || "").toLowerCase();
@@ -39,6 +51,148 @@ function buildCitizenId(name, contact) {
   return `CIT-${name.slice(0, 3).toUpperCase()}-${(hash % 9000) + 1000}`;
 }
 
+function loadCreatedAtMap() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_CREATED_AT_MAP) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function saveCreatedAtForKey(key, isoDate) {
+  if (!key || !isoDate) return;
+  const map = loadCreatedAtMap();
+  if (!map[key]) {
+    map[key] = isoDate;
+    localStorage.setItem(STORAGE_CREATED_AT_MAP, JSON.stringify(map));
+  }
+}
+
+function getComplaintTimestamp(complaint, createdAtMap = {}) {
+  const direct =
+    complaint.created_at ||
+    complaint.createdAt ||
+    complaint.timestamp ||
+    complaint.submitted_at;
+  if (direct) return direct;
+
+  if (complaint.tracking_id && createdAtMap[complaint.tracking_id]) {
+    return createdAtMap[complaint.tracking_id];
+  }
+  if (complaint.id != null && createdAtMap[String(complaint.id)]) {
+    return createdAtMap[String(complaint.id)];
+  }
+  return null;
+}
+
+function getDaysElapsedLabel(complaint, createdAtMap = {}) {
+  const rawDate = getComplaintTimestamp(complaint, createdAtMap);
+  if (!rawDate) return "Just filed (< 1 day)";
+
+  const createdMs = new Date(rawDate).getTime();
+  if (Number.isNaN(createdMs)) return "Just filed (< 1 day)";
+
+  const diffMs = Math.max(0, Date.now() - createdMs);
+  const days = Math.floor(diffMs / (24 * 60 * 60 * 1000));
+  if (days === 0) return "< 1 day ago (Today)";
+  if (days === 1) return "1 day ago";
+  return `${days} days ago`;
+}
+
+function getDelayEligibility(complaint, createdAtMap = {}) {
+  const rawDate = getComplaintTimestamp(complaint, createdAtMap);
+  if (!rawDate) {
+    return { canFlagDelay: false, daysRemaining: DELAY_COOLDOWN_DAYS };
+  }
+
+  const createdMs = new Date(rawDate).getTime();
+  if (Number.isNaN(createdMs)) {
+    return { canFlagDelay: false, daysRemaining: DELAY_COOLDOWN_DAYS };
+  }
+
+  const cooldownMs = DELAY_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
+  const elapsedMs = Date.now() - createdMs;
+  if (elapsedMs >= cooldownMs) {
+    return { canFlagDelay: true, daysRemaining: 0 };
+  }
+
+  const daysRemaining = Math.max(
+    1,
+    Math.ceil((cooldownMs - elapsedMs) / (24 * 60 * 60 * 1000))
+  );
+  return { canFlagDelay: false, daysRemaining };
+}
+
+function loadEvidenceMap() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_EVIDENCE_MAP) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function saveEvidenceForTracking(trackingId, name, preview) {
+  if (!trackingId || !preview) return;
+  const map = loadEvidenceMap();
+  map[trackingId] = {
+    evidence_name: name || "evidence.jpg",
+    evidence_preview: preview,
+  };
+  localStorage.setItem(STORAGE_EVIDENCE_MAP, JSON.stringify(map));
+}
+
+function analyzeDraft(text, hasEvidence, manualLocation, selectedDept) {
+  const clean = text.trim();
+  const tips = [];
+  if (clean.length < 30) {
+    tips.push("Add a bit more detail about what is broken or unsafe.");
+  }
+  const hasLocationCue =
+    Boolean(manualLocation.trim()) ||
+    /\b(near|opp|opposite|behind|beside|road|street|lane|marg|stop|station|gate|sector|ward|colony|chowk|nagar|bridge|school|hospital)\b/i.test(clean);
+  if (!hasLocationCue) {
+    tips.push("Mention a landmark/address or enter a manual location (the issue may not be at your current spot).");
+  }
+  const hasTimeCue = /\b(today|yesterday|day|days|week|weeks|month|months|since|hour|hours|morning|night)\b/i.test(clean);
+  if (!hasTimeCue) {
+    tips.push("Include how long the issue has been happening.");
+  }
+  if (!hasEvidence) {
+    tips.push("Adding a photo helps officials verify faster.");
+  }
+  if (selectedDept === "Auto (AI Decide)") {
+    tips.push("You can leave department on Auto or choose one manually if you already know it.");
+  }
+  return tips;
+}
+
+function buildFormalDraft(rawText, manualLocation, lat, lng, selectedDept) {
+  const trimmed = rawText.trim().replace(/\s+/g, " ");
+  if (!trimmed) return "";
+  const capitalized = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  const sentence = /[.!?]$/.test(capitalized) ? capitalized : `${capitalized}.`;
+  const locPart = manualLocation.trim()
+    ? `Location: ${manualLocation.trim()} (GPS: ${lat}, ${lng}).`
+    : `GPS coordinates: (${lat}, ${lng}).`;
+  const deptPart =
+    selectedDept && selectedDept !== "Auto (AI Decide)"
+      ? ` Target Department: ${selectedDept}.`
+      : "";
+  return `Formal Civic Grievance: ${sentence} ${locPart}${deptPart} Requesting timely inspection and resolution.`;
+}
+
+function buildRtiDraft(complaint) {
+  return [
+    `Subject: RTI / Escalation Follow-Up for Grievance ${complaint.tracking_id}`,
+    `Department: ${complaint.department || "Concerned Municipal Authority"}`,
+    `Current Status: ${complaint.status || "Submitted"} | Severity: ${complaint.severity || "Medium"}`,
+    `Location: ${complaint.manual_location ? `${complaint.manual_location} ` : ""}(GPS: ${complaint.latitude}, ${complaint.longitude})`,
+    `Issue Summary: ${complaint.formal_summary || ""}`,
+    ``,
+    `Request: Please provide (1) the current action taken report, (2) name/designation of the assigned officer, and (3) expected date of resolution for grievance ${complaint.tracking_id}.`,
+  ].join("\n");
+}
+
 export default function App() {
   const [view, setView] = useState("citizen");
   const [citizenTab, setCitizenTab] = useState("file");
@@ -59,11 +213,20 @@ export default function App() {
 
   // Complaint inputs
   const [description, setDescription] = useState("");
+  const [selectedDept, setSelectedDept] = useState("Auto (AI Decide)");
+  const [manualLocation, setManualLocation] = useState("");
   const [latitude, setLatitude] = useState(19.076);
   const [longitude, setLongitude] = useState(72.8777);
-  const [showCoords, setShowCoords] = useState(false);
+  const [showCoords, setShowCoords] = useState(true);
   const [locating, setLocating] = useState(false);
-  const [locationNote, setLocationNote] = useState("Default city pin active");
+  const [locationNote, setLocationNote] = useState(
+    "Enter any address/landmark or coordinates manually—your current spot isn't required."
+  );
+
+  // Audio-to-Text
+  const [isListening, setIsListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState("");
+  const recognitionRef = useRef(null);
 
   // Optional Photo Evidence
   const [evidenceFile, setEvidenceFile] = useState(null);
@@ -72,12 +235,13 @@ export default function App() {
 
   // Complaints & UI state
   const [complaints, setComplaints] = useState([]);
+  const [createdAtMap, setCreatedAtMap] = useState(() => loadCreatedAtMap());
   const [trackingSearch, setTrackingSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("All");
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [copiedId, setCopiedId] = useState(null);
+  const [copiedKey, setCopiedKey] = useState(null);
 
   useEffect(() => {
     let parsedDb = [];
@@ -112,7 +276,50 @@ export default function App() {
     try {
       const res = await fetch(API_BASE);
       const data = await res.json();
-      setComplaints(Array.isArray(data) ? data : []);
+      const evidenceMap = loadEvidenceMap();
+      const existingDates = loadCreatedAtMap();
+      const nowIso = new Date().toISOString();
+      let datesChanged = false;
+
+      const merged = (Array.isArray(data) ? data : []).map((c) => {
+        const serverDate =
+          c.created_at || c.createdAt || c.timestamp || c.submitted_at;
+        if (serverDate) {
+          if (c.tracking_id && !existingDates[c.tracking_id]) {
+            existingDates[c.tracking_id] = serverDate;
+            datesChanged = true;
+          }
+          if (c.id != null && !existingDates[String(c.id)]) {
+            existingDates[String(c.id)] = serverDate;
+            datesChanged = true;
+          }
+        } else {
+          if (c.tracking_id && !existingDates[c.tracking_id]) {
+            existingDates[c.tracking_id] = nowIso;
+            datesChanged = true;
+          }
+          if (c.id != null && !existingDates[String(c.id)]) {
+            existingDates[String(c.id)] = nowIso;
+            datesChanged = true;
+          }
+        }
+
+        const localEv = evidenceMap[c.tracking_id];
+        if (!c.evidence_preview && localEv) {
+          return {
+            ...c,
+            evidence_name: c.evidence_name || localEv.evidence_name,
+            evidence_preview: localEv.evidence_preview,
+          };
+        }
+        return c;
+      });
+
+      if (datesChanged) {
+        localStorage.setItem(STORAGE_CREATED_AT_MAP, JSON.stringify(existingDates));
+      }
+      setCreatedAtMap({ ...existingDates });
+      setComplaints(merged);
     } catch {
       setError("Could not reach backend at http://127.0.0.1:8000");
     }
@@ -202,7 +409,7 @@ export default function App() {
     );
 
     if (!match) {
-      setRegMessage("No saved account found. Switch to New Registration to create one.");
+      setRegMessage("No saved account found. Switch to Register to create one.");
       return;
     }
 
@@ -232,24 +439,79 @@ export default function App() {
     setRegMessage("Your account was deleted. Register again anytime to file a complaint.");
   }
 
+  function handleToggleVoice() {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setVoiceNote("Voice input isn't supported in this browser (try Chrome or Edge).");
+      return;
+    }
+
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+      setVoiceNote("Voice capture stopped.");
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      setIsListening(true);
+      setVoiceNote("Listening... speak your complaint clearly.");
+    };
+
+    recognition.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (transcript) {
+        setDescription((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+        setVoiceNote("Voice text added to complaint.");
+      }
+    };
+
+    recognition.onerror = () => {
+      setIsListening(false);
+      setVoiceNote("Couldn't capture audio. Check microphone permission and try again.");
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recognition;
+    recognition.start();
+  }
+
+  function handleFrameFormally() {
+    if (!description.trim()) return;
+    setDescription(
+      buildFormalDraft(description, manualLocation, latitude, longitude, selectedDept)
+    );
+    setVoiceNote("Draft formatted formally—review and submit when ready.");
+  }
+
   function handleUseCurrentLocation() {
     if (!navigator.geolocation) {
-      setLocationNote("Browser location isn't supported here; keeping default pin.");
+      setLocationNote("Browser location isn't supported here; enter location manually.");
       return;
     }
 
     setLocating(true);
-    setLocationNote("Detecting your location...");
+    setLocationNote("Grabbing your current device coordinates...");
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setLatitude(Number(pos.coords.latitude.toFixed(6)));
         setLongitude(Number(pos.coords.longitude.toFixed(6)));
-        setLocationNote("Current location added automatically");
+        setLocationNote("Filled with your current coordinates (edit anytime if the issue is elsewhere)");
         setLocating(false);
       },
       () => {
-        setLocationNote("Location permission skipped; using default city pin.");
+        setLocationNote("Location permission skipped; enter location manually.");
         setLocating(false);
       }
     );
@@ -290,10 +552,19 @@ export default function App() {
 
     setLoading(true);
 
+    const hasManualDept = selectedDept && selectedDept !== "Auto (AI Decide)";
+    const combinedDescription = manualLocation.trim()
+      ? `${description.trim()} [Issue Location: ${manualLocation.trim()}]`
+      : description.trim();
+    const submittedAt = new Date().toISOString();
+
     const payload = {
-      description,
+      description: combinedDescription,
       latitude: Number(latitude),
       longitude: Number(longitude),
+      created_at: submittedAt,
+      ...(manualLocation.trim() ? { manual_location: manualLocation.trim() } : {}),
+      ...(hasManualDept ? { department: selectedDept } : {}),
       citizen_id: registeredCitizen.citizenId,
       citizen_name: registeredCitizen.name,
       citizen_contact: registeredCitizen.contact,
@@ -315,13 +586,34 @@ export default function App() {
       if (!res.ok) {
         setError(data.detail || "Complaint rejected");
       } else {
+        const finalDept = hasManualDept ? selectedDept : data.department;
+        if (data.tracking_id) {
+          saveCreatedAtForKey(data.tracking_id, submittedAt);
+        }
+        if (data.id != null) {
+          saveCreatedAtForKey(String(data.id), submittedAt);
+        }
+        setCreatedAtMap(loadCreatedAtMap());
+
+        if (evidencePreview && data.tracking_id) {
+          saveEvidenceForTracking(
+            data.tracking_id,
+            evidenceFile?.name,
+            evidencePreview
+          );
+        }
         setResult({
           ...data,
+          department: finalDept,
+          manual_location: data.manual_location || manualLocation.trim() || "",
           citizen_name: data.citizen_name || registeredCitizen.name,
           evidence_name: data.evidence_name || evidenceFile?.name || null,
           evidence_preview: data.evidence_preview || evidencePreview || "",
         });
         setDescription("");
+        setManualLocation("");
+        setSelectedDept("Auto (AI Decide)");
+        setVoiceNote("");
         handleRemoveEvidence();
         fetchComplaints();
       }
@@ -368,6 +660,15 @@ export default function App() {
   }
 
   async function handleEscalateDelay(complaint) {
+    const { canFlagDelay, daysRemaining } = getDelayEligibility(complaint, createdAtMap);
+    if (!canFlagDelay) {
+      setError(
+        `Delay escalation is only allowed after ${DELAY_COOLDOWN_DAYS} days (${daysRemaining} day${daysRemaining === 1 ? "" : "s"} remaining for ${complaint.tracking_id}).`
+      );
+      return;
+    }
+
+    setError("");
     await handleUpdateComplaint(complaint.id, {
       status: "Reopened",
       severity: bumpSeverityOnEscalation(complaint.severity),
@@ -377,12 +678,15 @@ export default function App() {
     });
   }
 
-  function handleCopyFollowUp(complaint) {
-    const summaryText = `Follow-up on ${complaint.tracking_id} (${complaint.department || "General"}) - Status: ${complaint.status || "Submitted"} - ${complaint.formal_summary || ""}`;
-    navigator.clipboard?.writeText(summaryText);
-    setCopiedId(complaint.id);
-    setTimeout(() => setCopiedId(null), 2000);
+  function handleCopyText(key, text) {
+    navigator.clipboard?.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2200);
   }
+
+  const draftTips = description.trim()
+    ? analyzeDraft(description, Boolean(evidenceFile), manualLocation, selectedDept)
+    : [];
 
   const citizenComplaints = complaints.filter((c) => {
     const matchesSearch =
@@ -606,7 +910,26 @@ export default function App() {
                 <div className="card">
                   <form onSubmit={handleSubmit} className="form-grid">
                     <div className="form-group">
-                      <label htmlFor="description">What happened and where?</label>
+                      <div className="label-row">
+                        <label htmlFor="description">What happened and where?</label>
+                        <div className="draft-tools">
+                          <button
+                            type="button"
+                            className={`btn-secondary tool-btn ${isListening ? "mic-active" : ""}`}
+                            onClick={handleToggleVoice}
+                          >
+                            {isListening ? "Stop Listening" : "Speak Complaint"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-link"
+                            onClick={handleFrameFormally}
+                            disabled={!description.trim()}
+                          >
+                            Frame Formally
+                          </button>
+                        </div>
+                      </div>
                       <textarea
                         id="description"
                         rows={4}
@@ -615,12 +938,45 @@ export default function App() {
                         onChange={(e) => setDescription(e.target.value)}
                         required
                       />
+                      {voiceNote && <p className="tool-note">{voiceNote}</p>}
+                      {draftTips.length > 0 && (
+                        <div className="advisor-box">
+                          <strong>Advisor Tips (make it clearer for faster action):</strong>
+                          <ul className="advisor-list">
+                            {draftTips.map((tip) => (
+                              <li key={tip}>{tip}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="department-select">
+                        Department / Jurisdiction (Optional Override)
+                      </label>
+                      <select
+                        id="department-select"
+                        className="status-select"
+                        style={{ width: "100%", padding: "10px 12px" }}
+                        value={selectedDept}
+                        onChange={(e) => setSelectedDept(e.target.value)}
+                      >
+                        {DEPARTMENT_OPTIONS.map((dept) => (
+                          <option key={dept} value={dept}>
+                            {dept}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="location-note">
+                        Leave on &ldquo;Auto (AI Decide)&rdquo; or select a department manually if you want to override AI routing.
+                      </span>
                     </div>
 
                     <div className="location-box">
                       <div className="location-header">
                         <div>
-                          <span className="location-title">Location Pin</span>
+                          <span className="location-title">Issue Location (Manual or GPS)</span>
                           <p className="location-note">{locationNote}</p>
                         </div>
                         <div className="location-actions">
@@ -630,7 +986,7 @@ export default function App() {
                             onClick={handleUseCurrentLocation}
                             disabled={locating}
                           >
-                            {locating ? "Locating..." : "Use My Location"}
+                            {locating ? "Locating..." : "Fill My GPS"}
                           </button>
                           <button
                             type="button"
@@ -640,6 +996,20 @@ export default function App() {
                             {showCoords ? "Hide Lat/Lng" : "Edit Lat/Lng"}
                           </button>
                         </div>
+                      </div>
+
+                      <div className="form-group" style={{ marginTop: 12 }}>
+                        <label htmlFor="manual-location">
+                          Manual Address / Area / Landmark (where the issue actually is)
+                        </label>
+                        <input
+                          id="manual-location"
+                          type="text"
+                          className="reg-input"
+                          placeholder="e.g., Linking Road near Bandra station, Ward 64..."
+                          value={manualLocation}
+                          onChange={(e) => setManualLocation(e.target.value)}
+                        />
                       </div>
 
                       {showCoords && (
@@ -735,8 +1105,9 @@ export default function App() {
                       <p className="result-summary">
                         <strong>Summary:</strong> {result.formal_summary}
                       </p>
-                      {(result.citizen_name || result.evidence_name) && (
+                      {(result.manual_location || result.citizen_name || result.evidence_name) && (
                         <p className="result-extra">
+                          {result.manual_location && <span>Location: {result.manual_location} • </span>}
                           {result.citizen_name && <span>Filed by: {result.citizen_name} </span>}
                           {result.evidence_name && <span>• Evidence: {result.evidence_name}</span>}
                         </p>
@@ -767,108 +1138,127 @@ export default function App() {
                 </div>
               </div>
 
+              {error && <div className="alert alert-error">{error}</div>}
+
               {citizenComplaints.length === 0 ? (
                 <div className="empty-state">No matching complaints found.</div>
               ) : (
                 <div className="complaints-list">
-                  {citizenComplaints.map((c) => (
-                    <div key={c.id} className="complaint-card">
-                      <div className="complaint-top">
-                        <div>
-                          <span className="tracking-id">{c.tracking_id}</span>
-                          <span className="dept-tag">{c.department}</span>
-                          <span className={getStatusClass(c.status)}>
-                            {c.status || "Submitted"}
+                  {citizenComplaints.map((c) => {
+                    const { canFlagDelay, daysRemaining } = getDelayEligibility(c, createdAtMap);
+
+                    return (
+                      <div key={c.id} className="complaint-card">
+                        <div className="complaint-top">
+                          <div>
+                            <span className="tracking-id">{c.tracking_id}</span>
+                            <span className="dept-tag">{c.department}</span>
+                            <span className={getStatusClass(c.status)}>
+                              {c.status || "Submitted"}
+                            </span>
+                          </div>
+                          <span className={getSeverityClass(c.severity)}>
+                            {c.severity}
                           </span>
                         </div>
-                        <span className={getSeverityClass(c.severity)}>
-                          {c.severity}
-                        </span>
-                      </div>
 
-                      <p className="complaint-summary">{c.formal_summary}</p>
+                        <p className="complaint-summary">{c.formal_summary}</p>
 
-                      {c.evidence_preview && (
-                        <div className="card-evidence-row">
-                          <img
-                            src={c.evidence_preview}
-                            alt={c.evidence_name || "Complaint evidence"}
-                            className="card-evidence-thumb"
-                            onClick={() =>
-                              setExpandedPhoto({
-                                src: c.evidence_preview,
-                                title: c.evidence_name || c.tracking_id,
-                              })
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="btn-link"
-                            onClick={() =>
-                              setExpandedPhoto({
-                                src: c.evidence_preview,
-                                title: c.evidence_name || c.tracking_id,
-                              })
-                            }
-                          >
-                            View Attached Photo
-                          </button>
-                        </div>
-                      )}
-
-                      <div className="complaint-meta">
-                        <span>
-                          <strong>Coords:</strong> {c.latitude}, {c.longitude}
-                        </span>
-                      </div>
-
-                      <div className="feedback-bar">
-                        <span className="feedback-label">
-                          {c.feedback || "Was this issue actually resolved?"}
-                        </span>
-                        <div className="feedback-actions">
-                          <button
-                            type="button"
-                            className="btn-feedback-yes"
-                            onClick={() => handleCitizenFeedback(c, true)}
-                          >
-                            Issue Resolved
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-feedback-no"
-                            onClick={() => handleCitizenFeedback(c, false)}
-                          >
-                            Not Resolved (Reopen)
-                          </button>
-                        </div>
-                      </div>
-
-                      {(c.status || "Submitted") !== "Resolved" && (
-                        <div className="delay-help-box">
-                          <div className="delay-help-text">
-                            <strong>Taking too long?</strong> Flag a delay to escalate this complaint or copy your tracking summary for follow-up.
-                          </div>
-                          <div className="delay-help-actions">
-                            <button
-                              type="button"
-                              className="btn-secondary"
-                              onClick={() => handleEscalateDelay(c)}
-                            >
-                              Flag Delay &amp; Escalate
-                            </button>
+                        {c.evidence_preview && (
+                          <div className="card-evidence-row">
+                            <img
+                              src={c.evidence_preview}
+                              alt={c.evidence_name || "Complaint evidence"}
+                              className="card-evidence-thumb"
+                              onClick={() =>
+                                setExpandedPhoto({
+                                  src: c.evidence_preview,
+                                  title: c.evidence_name || c.tracking_id,
+                                })
+                              }
+                            />
                             <button
                               type="button"
                               className="btn-link"
-                              onClick={() => handleCopyFollowUp(c)}
+                              onClick={() =>
+                                setExpandedPhoto({
+                                  src: c.evidence_preview,
+                                  title: c.evidence_name || c.tracking_id,
+                                })
+                              }
                             >
-                              {copiedId === c.id ? "Copied!" : "Copy Follow-Up Note"}
+                              View Attached Photo
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="complaint-meta">
+                          <span>
+                            {c.manual_location ? <strong>Location: {c.manual_location} • </strong> : null}
+                            <strong>GPS:</strong> {c.latitude}, {c.longitude} •{" "}
+                            <strong>Age:</strong> {getDaysElapsedLabel(c, createdAtMap)}
+                          </span>
+                        </div>
+
+                        <div className="feedback-bar">
+                          <span className="feedback-label">
+                            {c.feedback || "Was this issue actually resolved?"}
+                          </span>
+                          <div className="feedback-actions">
+                            <button
+                              type="button"
+                              className="btn-feedback-yes"
+                              onClick={() => handleCitizenFeedback(c, true)}
+                            >
+                              Issue Resolved
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-feedback-no"
+                              onClick={() => handleCitizenFeedback(c, false)}
+                            >
+                              Not Resolved (Reopen)
                             </button>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  ))}
+
+                        {(c.status || "Submitted") !== "Resolved" && (
+                          <div className="delay-help-box">
+                            <div className="delay-help-text">
+                              {canFlagDelay ? (
+                                <>
+                                  <strong>Taking too long?</strong> Flag a delay to escalate this complaint or copy an RTI / follow-up draft.
+                                </>
+                              ) : (
+                                <>
+                                  <strong>{DELAY_COOLDOWN_DAYS}-day delay limit:</strong> Can only flag delay after {DELAY_COOLDOWN_DAYS} days ({daysRemaining} day{daysRemaining === 1 ? "" : "s"} left) so officials have a fair window to act.
+                                </>
+                              )}
+                            </div>
+                            <div className="delay-help-actions">
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={!canFlagDelay}
+                                onClick={() => handleEscalateDelay(c)}
+                              >
+                                {canFlagDelay
+                                  ? "Flag Delay & Escalate"
+                                  : `Flag Delay (${daysRemaining}d left)`}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-link"
+                                onClick={() => handleCopyText(`rti-${c.id}`, buildRtiDraft(c))}
+                              >
+                                {copiedKey === `rti-${c.id}` ? "RTI Draft Copied!" : "Copy RTI Draft"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -969,6 +1359,24 @@ export default function App() {
                     </span>
                   </div>
 
+                  <div className="triage-strip">
+                    <span>
+                      <strong>Age:</strong> {getDaysElapsedLabel(c, createdAtMap)}
+                    </span>
+                    <span>
+                      <strong>Location:</strong>{" "}
+                      {c.manual_location ? `${c.manual_location} • ` : ""}
+                      {c.latitude}, {c.longitude}
+                    </span>
+                    <span>
+                      <strong>Severity:</strong> {c.severity || "Medium"}
+                    </span>
+                    <span>
+                      <strong>Evidence:</strong>{" "}
+                      {c.evidence_preview ? "Photo attached" : "None"}
+                    </span>
+                  </div>
+
                   <p className="complaint-summary">{c.formal_summary}</p>
 
                   {c.evidence_preview && (
@@ -1006,8 +1414,7 @@ export default function App() {
 
                   <div className="complaint-meta">
                     <span>
-                      <strong>Coords:</strong> {c.latitude}, {c.longitude}
-                      {c.citizen_name ? ` • Citizen: ${c.citizen_name}` : ""}
+                      {c.citizen_name ? `Citizen: ${c.citizen_name}` : "Citizen on file"}
                       {c.feedback ? ` • Note: ${c.feedback}` : ""}
                     </span>
                     <div className="status-control">
